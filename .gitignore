@@ -1,0 +1,25 @@
+# Python & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+.DS_Store
+
+# Model weights, datasets & large outputs
+models/
+data/
+*.safetensors
+*.ckpt
+*.gguf
+*.pt
+*.pth
+*.bin
+checkpoints/
+datasets/
+runs/
+outputs/
+*.log
+
+# Rust build artifacts
+target/

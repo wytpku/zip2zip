@@ -1,0 +1,7 @@
+# Zip2Zip 0.2.0's Python package matches upstream c0184ab4.
+zip2zip==0.2.0
+zip2zip-compression==0.3.3
+torch==2.5.1
+transformers==4.57.1
+accelerate==1.12.0
+peft==0.18.0
