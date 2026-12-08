@@ -1,12 +1,19 @@
 """Screen static Zip2Zip++ seed dictionaries on fixed ID streams, using only CPU."""
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 import hashlib
 import json
 from collections import Counter
-from pathlib import Path
 
-from vocab_strategy_screen import (
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from tokenization.vocab_strategy_screen import (
     GSM,
     GSM_SHA,
     HERE,
@@ -190,12 +197,21 @@ def check_baseline(baseline, original):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gsm8k", type=Path, default=GSM)
-    parser.add_argument("--output", type=Path, default=HERE / "warmstart_screen_results.json")
+    parser.add_argument("--model-dir", type=Path, default=MODEL)
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR, help="Directory containing CPU samples and previous results")
+    parser.add_argument("--baseline", type=Path, default=OUTPUT_DIR / "vocab_strategy_screen_results.json")
+    parser.add_argument("--output", type=Path, default=REPO_ROOT / "outputs/warmstart_screen_results.json")
     args = parser.parse_args()
+    if args.output.parent == OUTPUT_DIR:
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    require_model(parser, args.model_dir)
+    require_file(parser, args.gsm8k, "Download official GSM8K test.jsonl and pass --gsm8k.")
+    require_file(parser, args.data_dir / "cpu_samples.json", "Provide original CPU samples using --data-dir.")
+    require_file(parser, args.baseline, "Run vocab_strategy_screen or pass --baseline.")
 
-    tokenizer_path = MODEL / "tokenizer.json"
+    tokenizer_path = args.model_dir / "tokenizer.json"
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
-    config = json.loads((MODEL / "zip2zip_config.json").read_text())["compression"]
+    config = json.loads((args.model_dir / "zip2zip_config.json").read_text())["compression"]
     config["pad_token_id"] = tokenizer.token_to_id("<|endoftext|>")
     base_size = config["initial_vocab_size"]
     assert (base_size, config["max_codebook_size"], config["max_subtokens"]) == (32064, 4096, 4)
@@ -216,13 +232,13 @@ def main():
             seed_sets[method, k] = seeds
 
     # Read evaluation texts only after all eight seed dictionaries are fixed.
-    fixed_path = HERE / "cpu_samples.json"
+    fixed_path = args.data_dir / "cpu_samples.json"
     fixed = [(row["id"], tokenizer.encode(row["text"], add_special_tokens=False).ids, None)
              for row in json.loads(fixed_path.read_text())]
     gsm_pairs = encode_gsm(tokenizer, [json.loads(line) for line in source[:EVAL_END]],
                           boundary, config["pad_token_id"])
     gsm = [(index, prompt, answer) for index, (prompt, answer) in enumerate(gsm_pairs)]
-    original = json.loads((HERE / "vocab_strategy_screen_results.json").read_text())
+    original = json.loads(args.baseline.read_text())
     answer_hash = digest([answer for _, _, answer in gsm])
     tokenizer_hash = hashlib.sha256(tokenizer_path.read_bytes()).hexdigest()
     fixed_hash = hashlib.sha256(fixed_path.read_bytes()).hexdigest()

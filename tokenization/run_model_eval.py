@@ -1,5 +1,12 @@
 """B=1 paired Zip2Zip++ generation with an expanded Phi-token budget."""
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -7,10 +14,8 @@ import itertools
 from importlib.metadata import version
 import json
 import os
-from pathlib import Path
 import random
 import re
-import sys
 from time import perf_counter
 from unittest.mock import patch
 
@@ -19,9 +24,8 @@ from transformers import AutoTokenizer, StoppingCriteria
 from zip2zip_compression import CodebookManager as RustManager
 from zip2zip_compression import CompressionConfig, LZWCompressor
 
-FLASH = Path(__file__).resolve().parents[2] / "flash_zip"
-sys.path.insert(0, str(FLASH / "runtime"))
-from request_state_setup import DEFAULT_MODEL_DIR, load_model
+from runtime.request_state_setup import DEFAULT_MODEL_DIR, load_model
+from tokenization.paths import require_model
 
 DEFAULT_ARMS = ("native", "trim", "cap128")
 ARMS = (*DEFAULT_ARMS, "q1ref", "q2")
@@ -87,6 +91,8 @@ def diagnostic_cases(tokenizer, targets):
 
 
 def gsm_cases(path, start, limit):
+    if not path.is_file():
+        raise SystemExit(f"GSM8K data not found: {path}. Download the official test.jsonl and pass --gsm8k.")
     if hashlib.sha256(path.read_bytes()).hexdigest() != GSM_SHA256:
         raise ValueError(f"Expected official GSM8K test.jsonl from {GSM_REV}")
     cases = []
@@ -128,7 +134,7 @@ def set_arm(model, compression, arm):
     manager.max_codebook_size = cfg["max_codebook_size"]
     model.zip2zip_config.compression.max_codebook_size = cfg["max_codebook_size"]
     if arm in ("q1ref", "q2"):
-        from admission_probe import model_adapters
+        from tokenization.admission_probe import model_adapters
         codec, manager.internal_codebook_manager = model_adapters(cfg, 1 if arm == "q1ref" else 2)
         return codec
     rust = RustManager(CompressionConfig(**cfg))
@@ -412,6 +418,7 @@ def main():
     parser.add_argument("--rtol", type=float, default=0.01)
     parser.add_argument("--output", required=True, type=Path, help="new JSONL output")
     args = parser.parse_args()
+    require_model(parser, args.model_dir)
     if min(args.limit, args.budget, args.repeats, *args.lengths) <= 0 or min(args.warmup, args.start) < 0:
         parser.error("Lengths, sample count, repeats and budget must be positive; start and warmup >= 0.")
     if len(set(args.arms)) != len(args.arms) or min(args.atol, args.rtol) < 0:

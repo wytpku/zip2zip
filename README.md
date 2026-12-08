@@ -62,15 +62,15 @@
 ## 核心调用机制说明
 
 ### 1. 裁空更新（`TrimUpdates`）
-实现位于 [tokenization/run_model_eval.py](tokenization/run_model_eval.py)。  
+实现位于 `tokenization/run_model_eval.py`。
 原生 `zip2zip` 在首步 Prefill 时固定构造 4,096 行更新张量送入输入/输出两套组合器。`TrimUpdates` 拦截 `internal_codebook_manager` 的更新缓冲，在送入设备前裁掉全批共有的尾部空行，仅对实际新建的 `m` 个词条执行组合器前向，再按原槽号写回 4,096 槽缓存，与原生计算完全数学等价。
 
 ### 2. 静态预热与无压缩对照接口
-- **`SeededCodec` & `SeedWeights`**（[tokenization/eval_warmstart_model.py](tokenization/eval_warmstart_model.py)）：离线对满足 LZW 前缀闭包的 `K` 个高频种子词预计算一次输入/输出组合器向量；请求开始时写入动态词典前 `[0, K)` 槽，在线新建词从槽位 `K` 顺延，兼容 `TrimUpdates`。
-- **`no_compression`**（[tokenization/eval_self_warmstart_and_nocomp.py](tokenization/eval_self_warmstart_and_nocomp.py)）：绕过在线词典与组合器，直接调用 Phi-3 主干与前 32,064 行基础词表投影逐基础 token 推理，用于量化开启压缩的净加速与质量收益。
+- **`SeededCodec` & `SeedWeights`**（`tokenization/eval_warmstart_model.py`）：离线对满足 LZW 前缀闭包的 `K` 个高频种子词预计算一次输入/输出组合器向量；请求开始时写入动态词典前 `[0, K)` 槽，在线新建词从槽位 `K` 顺延，兼容 `TrimUpdates`。
+- **`no_compression`**（`tokenization/eval_self_warmstart_and_nocomp.py`）：绕过在线词典与组合器，直接调用 Phi-3 主干与前 32,064 行基础词表投影逐基础 token 推理，用于量化开启压缩的净加速与质量收益。
 
 ### 3. 共享前缀 KV + 分层词典引擎（`PrefixCacheEngine`）
-实现位于 [prefix_cache/prefix_snapshot.py](prefix_cache/prefix_snapshot.py)，核心设计针对 Zip2Zip++ 的四个耦合状态：
+实现位于 `prefix_cache/prefix_snapshot.py`，核心设计针对 Zip2Zip++ 的四个耦合状态：
 
 ```python
 # 1. 构建不可变前缀快照（前缀必须结束在普通受保护特殊 token，如 <|end|>=32007，保证零跨界 LZW 合并）
@@ -98,21 +98,28 @@ result = engine.run_with_snapshot(
 
 ## 环境准备与运行
 
-### 1. 依赖与权重
-- 推荐环境：Python 3.12、`torch 2.5.1`、`transformers 4.57.1`、`zip2zip 0.2.0`、`zip2zip-compression 0.3.3`（详见 [runtime/request-state-requirements.txt](runtime/request-state-requirements.txt)）。
-- 固定模型权重（需自行从 HuggingFace 下载到本地目录，并通过 `--model-dir` 指定）：
-  - `epfl-dlab/zip2zip-pp-Phi-3.5-mini-instruct`（revision `6531c3c9490e4510c6fc9101d806e4ffa945f5bb`）
+在仓库根目录创建并激活 Python 3.12 虚拟环境，然后安装依赖与本仓库：
 
-### 2. 快速运行示例
 ```bash
-# 1) 验证共享前缀 KV + 分层词典（支持 --model-dir 指定本地权重路径）
-python prefix_cache/eval_prefix_cache_phase1.py --model-dir /path/to/zip2zip-pp-Phi-3.5-mini-instruct
-
-# 2) 验证真实学术论文 vs Python 源码共享前缀对照
-python prefix_cache/eval_real_docs_phase1.py --model-dir /path/to/zip2zip-pp-Phi-3.5-mini-instruct
-
-# 3) 验证静态预热 15 题配对评测
-python tokenization/eval_warmstart_128_15q.py --model-dir /path/to/zip2zip-pp-Phi-3.5-mini-instruct
+python -m pip install -r runtime/request-state-requirements.txt
+python -m pip install -e .
 ```
 
-> 注：部分评测脚本默认读取本地实验目录路径，跨机器复跑时按脚本顶部路径常量或 `--model-dir` / `--output` 参数调整即可。
+下载 Hugging Face 模型 `epfl-dlab/zip2zip-pp-Phi-3.5-mini-instruct`（revision `6531c3c9490e4510c6fc9101d806e4ffa945f5bb`）到 `models/epfl-dlab/zip2zip-pp-Phi-3.5-mini-instruct`。也可以设置环境变量 `ZIP2ZIP_MODEL_DIR` 指向权重目录，或者通过 `--model-dir` 指定；命令行参数优先于环境变量。仓库不附带权重及实验用数据。
+
+在仓库根目录可使用模块方式或直接执行脚本，所有参数可通过 `--help` 查看：
+
+```bash
+python -m prefix_cache.eval_prefix_cache_phase1 --help
+python prefix_cache/eval_prefix_cache_phase1.py --help
+python -m runtime.check_request_state --experiment inputs
+```
+
+准备好模型和 GSM8K 测试集后，可运行：
+
+```bash
+python -m prefix_cache.eval_prefix_cache_phase1 --gsm8k data/gsm8k-test.jsonl
+python prefix_cache/eval_prefix_cache_phase1.py --gsm8k data/gsm8k-test.jsonl
+```
+
+`--gsm8k` 默认使用 `data/gsm8k-test.jsonl`；也可指定其他位置，但文件必须是 GSM8K 官方 revision `3101c7d5072418e28b9008a6636bde82a006892c` 的原始 `test.jsonl`，脚本会校验 SHA-256（`3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14`）。真实文档评测通过 `--paper-pdf` 指定论文 PDF、`--code-file` 指定源码，完整选项见 `python -m prefix_cache.eval_real_docs_phase1 --help`。其他评测的参数可通过各自的 `--help` 查看。

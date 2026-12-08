@@ -13,8 +13,10 @@ TTFT savings across reuse counts N = 1, 2, 5, 10.
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -24,12 +26,11 @@ from pathlib import Path
 import torch
 from transformers import AutoTokenizer
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-from eval_prefix_cache_phase1 import (  # noqa: E402
+from prefix_cache.eval_prefix_cache_phase1 import (  # noqa: E402
     DEFAULT_MODEL_DIR,
     aggregate,
     compare_results,
@@ -40,10 +41,17 @@ from eval_prefix_cache_phase1 import (  # noqa: E402
     snapshot_digest,
     write_report,
 )
-from prefix_snapshot import PrefixCacheEngine  # noqa: E402
+from prefix_cache.prefix_snapshot import PrefixCacheEngine  # noqa: E402
+from runtime.request_state_setup import require_model_dir  # noqa: E402
 
-PAPER_PDF = ROOT / "zip2zip论文/Zip2Zip++-v1.pdf"
-CODE_FILE = ROOT / "flash_zip/.venv/lib/python3.12/site-packages/zip2zip/codebook.py"
+PAPER_PDF = REPO_ROOT / "data/Zip2Zip++-v1.pdf"
+
+
+def default_code_file():
+    spec = importlib.util.find_spec("zip2zip")
+    if spec and spec.submodule_search_locations:
+        return Path(next(iter(spec.submodule_search_locations))) / "codebook.py"
+    return REPO_ROOT / "data/codebook.py"
 
 
 def slice_text_to_target_tokens(tok, text: str, target_tokens: int) -> str:
@@ -80,10 +88,18 @@ def build_chat_prefix_and_cases(tok, system_doc: str, questions: list[str], pref
     return prefix_ids, cases
 
 
-def build_real_scenarios(tok, target_doc_tokens: int = 1600):
+def build_real_scenarios(tok, target_doc_tokens: int = 1600, paper_pdf=PAPER_PDF, code_file=None):
+    paper_pdf = Path(paper_pdf).expanduser()
+    code_file = Path(code_file or default_code_file()).expanduser()
+    if not paper_pdf.is_file():
+        raise FileNotFoundError(f"Paper PDF not found at {paper_pdf}. Download Zip2Zip++-v1.pdf and pass --paper-pdf, or place it at {PAPER_PDF}.")
+    if not code_file.is_file():
+        raise FileNotFoundError(f"Zip2Zip source file not found at {code_file}. Install zip2zip or pass --code-file with the path to codebook.py.")
+    if shutil.which("pdftotext") is None:
+        raise FileNotFoundError("pdftotext is required to read the paper PDF. Install Poppler and ensure pdftotext is on PATH.")
     # 1. Real English academic prose from Zip2Zip++-v1.pdf
     raw_pdf = subprocess.check_output(
-        ["pdftotext", "-f", "1", "-l", "4", str(PAPER_PDF), "-"],
+        ["pdftotext", "-f", "1", "-l", "4", str(paper_pdf), "-"],
         text=True,
         stderr=subprocess.DEVNULL,
     )
@@ -104,7 +120,7 @@ def build_real_scenarios(tok, target_doc_tokens: int = 1600):
     prose_prefix, prose_cases = build_chat_prefix_and_cases(tok, prose_sys, prose_questions, "real_paper")
 
     # 2. Real Python source code from zip2zip/codebook.py
-    raw_code = CODE_FILE.read_text(encoding="utf-8")
+    raw_code = code_file.read_text(encoding="utf-8")
     code_excerpt = slice_text_to_target_tokens(tok, raw_code, target_doc_tokens)
     code_sys = (
         "You are a software engineer. Answer questions concisely using only the following Python source file.\n\n"
@@ -124,14 +140,14 @@ def build_real_scenarios(tok, target_doc_tokens: int = 1600):
     return [
         {
             "name": "B1_real_paper_prose",
-            "source": str(PAPER_PDF.relative_to(ROOT)),
+            "source": str(paper_pdf),
             "prefix": prose_prefix,
             "cases": prose_cases,
             "budget": 64,
         },
         {
             "name": "B2_real_python_code",
-            "source": "flash_zip/.venv/.../zip2zip/codebook.py",
+            "source": str(code_file),
             "prefix": code_prefix,
             "cases": code_cases,
             "budget": 64,
@@ -158,7 +174,9 @@ def amortized_ttft_table(mean_cold_ms: float, build_ms: float, mean_cached_ms: f
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
-    parser.add_argument("--output", type=Path, default=HERE / "phase1_real_docs_mps.json")
+    parser.add_argument("--paper-pdf", type=Path, default=PAPER_PDF, help="Zip2Zip++ paper PDF")
+    parser.add_argument("--code-file", type=Path, default=default_code_file(), help="Zip2Zip codebook.py source")
+    parser.add_argument("--output", type=Path, default=REPO_ROOT / "outputs/phase1_real_docs_mps.json")
     parser.add_argument("--logits-atol", type=float, default=0.5)
     parser.add_argument("--min-cosine", type=float, default=0.9999)
     parser.add_argument("--target-doc-tokens", type=int, default=1600)
@@ -167,7 +185,7 @@ def main():
     if not torch.backends.mps.is_available():
         raise SystemExit("Apple MPS is unavailable.")
 
-    path = args.model_dir.resolve()
+    path = require_model_dir(args.model_dir)
     tok = AutoTokenizer.from_pretrained(path, local_files_only=True, use_fast=True)
     compression = json.loads((path / "zip2zip_config.json").read_text())["compression"]
     config = dict(compression, pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id)
@@ -175,7 +193,8 @@ def main():
     print(f"Loading {path} on {processor_name()}, MPS BF16...", flush=True)
     model, env = load_model(path, device="mps", dtype="bfloat16")
     engine = PrefixCacheEngine(model, config)
-    scenarios = build_real_scenarios(tok, target_doc_tokens=args.target_doc_tokens)
+    scenarios = build_real_scenarios(tok, target_doc_tokens=args.target_doc_tokens,
+                                     paper_pdf=args.paper_pdf, code_file=args.code_file)
 
     report = {
         "status": "running",

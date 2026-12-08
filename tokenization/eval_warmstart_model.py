@@ -1,5 +1,12 @@
 """Measure static ngram seeds with the formal B=1 Zip2Zip++ MPS evaluator."""
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 from collections import Counter
 from decimal import Decimal
@@ -7,7 +14,6 @@ import hashlib
 from importlib.metadata import version
 import json
 import os
-from pathlib import Path
 import random
 import re
 from statistics import mean
@@ -19,14 +25,15 @@ from transformers import AutoTokenizer
 from zip2zip_compression import CodebookManager as RustManager
 from zip2zip_compression import CompressionConfig, LZWCompressor
 
-from admission_probe import ProbeBook
-from run_model_eval import (DEFAULT_MODEL_DIR, GSM_REV, GSM_SHA256, TrimUpdates, gsm_cases,
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from tokenization.admission_probe import ProbeBook
+from tokenization.run_model_eval import (DEFAULT_MODEL_DIR, GSM_REV, GSM_SHA256, TrimUpdates, gsm_cases,
                             load_model, run_case, set_arm, synchronize)
 
 
-HERE = Path(__file__).resolve().parent
-GSM_TEST = HERE.parent / "Zip2Zip正式实验-20261201-MPS/gsm8k-test.jsonl"
-SEED_FILE = HERE / "warmstart_screen_results.json"
+HERE = REPO_ROOT / "tokenization"
+GSM_TEST = REPO_ROOT / "data/gsm8k-test.jsonl"
+SEED_FILE = REPO_ROOT / "outputs/warmstart_screen_results.json"
 ARMS = {"baseline_q1": 0, "warmstart_ngram_64": 64, "warmstart_ngram_128": 128}
 BUDGET = 512
 WARMUP_BUDGET = 4  # Same per-fixture warmup as bench_combined.py.
@@ -250,8 +257,14 @@ def summarize(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
-    parser.add_argument("--output", type=Path, default=HERE / "warmstart_model_pilot.json")
+    parser.add_argument("--gsm8k", type=Path, default=GSM_TEST, help="Official GSM8K test.jsonl")
+    parser.add_argument("--seed-file", type=Path, default=OUTPUT_DIR / "warmstart_screen_results.json")
+    parser.add_argument("--output", type=Path, default=REPO_ROOT / "outputs/warmstart_model_pilot.json")
     args = parser.parse_args()
+    if args.output.parent == OUTPUT_DIR:
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    require_model(parser, args.model_dir)
+    require_file(parser, args.seed_file, "Provide the warmstart screening result with --seed-file.")
     if args.output.exists():
         parser.error("Choose a new --output path.")
     if not torch.backends.mps.is_available():
@@ -261,8 +274,8 @@ def main():
     tok = AutoTokenizer.from_pretrained(path, local_files_only=True, use_fast=True)
     compression = json.loads((path / "zip2zip_config.json").read_text())["compression"]
     config = dict(compression, pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id)
-    seeds, provenance = load_seeds(SEED_FILE, path, config)
-    cases = gsm_cases(GSM_TEST, 0, CASE_COUNT)
+    seeds, provenance = load_seeds(args.seed_file, path, config)
+    cases = gsm_cases(args.gsm8k, 0, CASE_COUNT)
     print("Loading formal model on MPS BF16.", flush=True)
     model, env = load_model(path, device="mps", dtype="bfloat16")
     env.update(tokenizers_version=version("tokenizers"),

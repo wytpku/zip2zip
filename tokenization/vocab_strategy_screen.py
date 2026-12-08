@@ -1,19 +1,26 @@
 """CPU-only Zip2Zip++ vocabulary screen over fixed token streams."""
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 import hashlib
 import json
 from collections import Counter
-from pathlib import Path
 
 from tokenizers import Tokenizer
 from zip2zip_compression import CodebookManager, CompressionConfig, LZWCompressor
 
-from admission_probe import AdmissionState, HERE, MODEL
-from holdout_probe import GSM_SHA, checked_text, reachable_answer
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from tokenization.admission_probe import AdmissionState, HERE, MODEL
+from tokenization.holdout_probe import GSM_SHA, checked_text, reachable_answer
 
 
-GSM = HERE.parent / "Zip2Zip正式实验-20261201-MPS/gsm8k-test.jsonl"
+GSM = REPO_ROOT / "data/gsm8k-test.jsonl"
 FIELDS = ("prefill_new", "prefill_units", "decode_new", "decode_steps")
 POLICIES = {
     "q1": (1, 1, "none"),
@@ -237,9 +244,9 @@ def summarize(rows, policies):
             for policy, metrics in totals.items()}
 
 
-def evaluate_fixed(samples, questions, answers, boundary, config, stops, native):
-    old_fixed = json.loads((HERE / "admission_results.json").read_text())["rows"]
-    old_gsm = json.loads((HERE / "holdout_counts.json").read_text())
+def evaluate_fixed(samples, questions, answers, boundary, config, stops, native, admission_results, holdout_counts):
+    old_fixed = json.loads(admission_results.read_text())["rows"]
+    old_gsm = json.loads(holdout_counts.read_text())
     assert digest(answers[:64]) == old_gsm["reference_answer_ids_sha256"]
     assert boundary == old_gsm["prompt_answer_delimiter_id"]
     fixed, gsm = [], []
@@ -369,17 +376,31 @@ def evaluate_pressure(questions, answers, boundary, config, stops, native):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gsm8k", type=Path, default=GSM)
-    parser.add_argument("--output", type=Path, default=HERE / "vocab_strategy_screen_results.json")
+    parser.add_argument("--model-dir", type=Path, default=MODEL)
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR, help="Directory containing CPU samples and earlier results")
+    parser.add_argument("--admission-results", type=Path, default=OUTPUT_DIR / "admission_results.json")
+    parser.add_argument("--holdout-counts", type=Path, default=OUTPUT_DIR / "holdout_counts.json")
+    parser.add_argument("--previous-runs", type=Path, default=DATA_DIR / "experiment-results")
+    parser.add_argument("--output", type=Path, default=REPO_ROOT / "outputs/vocab_strategy_screen_results.json")
     args = parser.parse_args()
-    tokenizer_path = MODEL / "tokenizer.json"
+    if args.output.parent == OUTPUT_DIR:
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    require_model(parser, args.model_dir)
+    require_file(parser, args.gsm8k, "Download official GSM8K test.jsonl and pass --gsm8k.")
+    require_file(parser, args.data_dir / "cpu_samples.json", "Provide original CPU samples using --data-dir.")
+    require_file(parser, args.admission_results, "Run admission_probe with --output or pass --admission-results.")
+    require_file(parser, args.holdout_counts, "Run holdout_probe or pass --holdout-counts.")
+    for name in ("b4-cross-process2048.json", "b1-long-audit.json"):
+        require_file(parser, args.previous_runs / name, "Provide original experiment data using --previous-runs.")
+    tokenizer_path = args.model_dir / "tokenizer.json"
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
-    config = json.loads((MODEL / "zip2zip_config.json").read_text())["compression"]
+    config = json.loads((args.model_dir / "zip2zip_config.json").read_text())["compression"]
     config["pad_token_id"] = tokenizer.token_to_id("<|endoftext|>")
     assert (config["initial_vocab_size"], config["max_codebook_size"], config["max_subtokens"]) == (32064, 4096, 4)
     native = LZWCompressor(**config)
     boundary = tokenizer.token_to_id("<|end|>")
     assert boundary in config["disabled_ids"] and boundary != config["pad_token_id"]
-    samples_path = HERE / "cpu_samples.json"
+    samples_path = args.data_dir / "cpu_samples.json"
     def encode(text):
         return tokenizer.encode(text, add_special_tokens=False).ids
 
@@ -389,10 +410,10 @@ def main():
     assert all(boundary not in row and config["pad_token_id"] not in row for row in questions + answers)
     stops, boundaries = token_stops(tokenizer, config)
     check_eviction_fallback(config, stops["none"])
-    fixed, gsm = evaluate_fixed(samples, questions, answers, boundary, config, stops, native)
+    fixed, gsm = evaluate_fixed(samples, questions, answers, boundary, config, stops, native, args.admission_results, args.holdout_counts)
     pressure, capacity_scan = evaluate_pressure(questions, answers, boundary, config, stops["none"], native)
     capacity_scan["max_fixed_text_new"] = max(row["policies"]["q1"]["prefill_new"] for row in fixed)
-    previous_runs = HERE.parent / "Zip2Zip正式实验-20261201-MPS"
+    previous_runs = args.previous_runs
     b4 = json.loads((previous_runs / "b4-cross-process2048.json").read_text())["rows"]
     long_gsm = json.loads((previous_runs / "b1-long-audit.json").read_text())["cases"]
     capacity_scan["existing_b4_2048_max_prefill_new"] = max(row["updates"] for row in b4)

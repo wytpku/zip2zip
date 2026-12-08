@@ -1,21 +1,28 @@
 """Time two complete, already available requests through one batched generation."""
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 from contextlib import ExitStack
 import json
 import os
-from pathlib import Path
 import subprocess
 from time import perf_counter
 
 import torch
 from transformers import AutoTokenizer, StoppingCriteria
 
-from batch_prefill import digest
-from phi_incremental import PhiIncremental
-from run_model_eval import (DEFAULT_MODEL_DIR, diagnostic_cases, load_model, render,
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from tokenization.batch_prefill import digest
+from tokenization.phi_incremental import PhiIncremental
+from tokenization.run_model_eval import (DEFAULT_MODEL_DIR, diagnostic_cases, load_model, render,
                             score_answer, set_arm, synchronize, tiny_model)
-from request_state_probes import _reset_checks
+from runtime.request_state_probes import _reset_checks
 
 
 ARMS = ("original", "trim_only", "combined", "combined_hf_fast")
@@ -150,6 +157,9 @@ def main():
     p.add_argument("--repeats", default=4, type=int)
     p.add_argument("--tiny", action="store_true")
     args = p.parse_args()
+    require_model(p, args.model_dir)
+    require_file(p, args.library, "Build the native library and pass --library.")
+    require_file(p, args.properized, "Generate a properized tokenizer and pass --properized.")
     if min(args.length, args.budget, args.repeats) < 1 or args.warmup < 0 or args.output.exists():
         p.error("Need positive length/budget/repeats, nonnegative warmup and a new output.")
     path = args.model_dir.resolve()

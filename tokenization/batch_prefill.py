@@ -1,5 +1,12 @@
 """Paired B=4 latency from four available messages to four expanded first units."""
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -7,17 +14,16 @@ import hashlib
 from itertools import product
 import json
 import os
-from pathlib import Path
 from statistics import median
-import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import torch
 from transformers import AutoTokenizer, StoppingCriteria
 
-from run_model_eval import DEFAULT_MODEL_DIR, diagnostic_cases, load_model, render, set_arm, synchronize, tiny_model
-from request_state_probes import _cpu_float, _reset_checks
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from tokenization.run_model_eval import DEFAULT_MODEL_DIR, diagnostic_cases, load_model, render, set_arm, synchronize, tiny_model
+from runtime.request_state_probes import _cpu_float, _reset_checks
 
 
 INSPECT_ROW = 3  # code-number, fourth input in diagnostic_cases
@@ -243,6 +249,7 @@ def main():
                       help="save CPU logits for each ordinary B=4 verification and exit; HF tokenizer by default")
     parser.add_argument("--output", required=True, type=Path, help="new JSONL file")
     args = parser.parse_args()
+    require_model(parser, args.model_dir)
     if args.methods is None:
         args.methods = ["hf"] if args.verify_only else ["hf", "backend_fast"]
     audit_only = args.inspect_first_step or args.verify_only

@@ -1,6 +1,6 @@
 """Paired Phase 1 prefix-snapshot evaluation on Apple MPS, BF16.
 
-Run from any directory with the project's flash_zip/.venv/bin/python. The timing
+The timing
 is per request and excludes snapshot construction; construction is reported
 separately. The model and GSM8K test file are local and no downloads are made.
 """
@@ -20,14 +20,13 @@ from time import perf_counter
 import torch
 from transformers import AutoTokenizer
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
-sys.path.insert(0, str(ROOT / "flash_zip" / "runtime"))
-sys.path.insert(0, str(HERE))
-from request_state_setup import DEFAULT_MODEL_DIR, load_model
-from prefix_snapshot import PrefixCacheEngine
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from runtime.request_state_setup import DEFAULT_MODEL_DIR, load_model, require_model_dir
+from prefix_cache.prefix_snapshot import PrefixCacheEngine
 
-GSM = ROOT / "实验记录/Zip2Zip正式实验-20261201-MPS/gsm8k-test.jsonl"
+GSM = REPO_ROOT / "data/gsm8k-test.jsonl"
 GSM_SHA256 = "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14"
 GSM_REV = "3101c7d5072418e28b9008a6636bde82a006892c"
 END = 32007
@@ -53,10 +52,13 @@ def split_chat(tokenizer, history, questions):
     return prefix, cases
 
 
-def load_gsm():
-    if hashlib.sha256(GSM.read_bytes()).hexdigest() != GSM_SHA256:
-        raise ValueError(f"Unexpected GSM8K test data at {GSM}")
-    with GSM.open(encoding="utf-8") as f:
+def load_gsm(path=GSM):
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"GSM8K test data not found at {path}. Download the GSM8K test JSONL at revision {GSM_REV} and pass --gsm8k, or place it at {GSM}.")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != GSM_SHA256:
+        raise ValueError(f"Unexpected GSM8K test data at {path}")
+    with path.open(encoding="utf-8") as f:
         rows = [json.loads(line) for line in itertools.islice(f, 68)]
     if len(rows) < 68:
         raise ValueError("GSM8K test file has fewer than 68 rows")
@@ -80,8 +82,8 @@ def measured_history(tokenizer, builder, lower, upper, target):
     return best[1]
 
 
-def build_scenarios(tokenizer):
-    gsm = load_gsm()
+def build_scenarios(tokenizer, gsm_path=GSM):
+    gsm = load_gsm(gsm_path)
     a_history = [{"role": "system", "content": "Solve each math problem carefully and finish with #### followed by the final number."}]
     for item in gsm[64:68]:
         a_history += [{"role": "user", "content": item["question"]},
@@ -246,7 +248,8 @@ def write_report(path, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
-    parser.add_argument("--output", type=Path, default=HERE / "phase1_mps_results.json")
+    parser.add_argument("--gsm8k", type=Path, default=GSM, help="GSM8K test JSONL at the pinned revision")
+    parser.add_argument("--output", type=Path, default=REPO_ROOT / "outputs/phase1_mps_results.json")
     parser.add_argument("--logits-atol", type=float, default=0.25,
                         help="Maximum permitted absolute finite-logit difference (default 0.25)")
     parser.add_argument("--min-cosine", type=float, default=0.999,
@@ -259,11 +262,11 @@ def main():
     chip = processor_name()
     if not chip.startswith("Apple M5"):
         raise SystemExit(f"Formal evaluation requires Apple M5; detected {chip!r}")
-    path = args.model_dir.expanduser().resolve()
+    path = require_model_dir(args.model_dir)
     tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True, use_fast=True)
     config = json.loads((path / "zip2zip_config.json").read_text(encoding="utf-8"))["compression"]
     config = dict(config, pad_token_id=tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id)
-    scenarios = build_scenarios(tokenizer)
+    scenarios = build_scenarios(tokenizer, args.gsm8k)
     for s in scenarios:
         if s["prefix"][-1] not in set(config["disabled_ids"]) or s["prefix"][-1] == 32000:
             raise ValueError(f"Unsafe prefix boundary for {s['name']}")

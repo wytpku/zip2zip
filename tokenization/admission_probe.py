@@ -5,6 +5,13 @@ For q=2 use two independent Python states with the same admission counter.
 This is a design probe, not a replacement for the trained model's codec.
 """
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 import itertools
 import json
@@ -12,14 +19,16 @@ import random
 from statistics import median
 from time import perf_counter_ns
 from collections import Counter
-from pathlib import Path
 
 from tokenizers import Tokenizer
 from zip2zip_compression import CodebookManager, CompressionConfig, LZWCompressor
 
 
-HERE = Path(__file__).resolve().parent
-MODEL = HERE.parents[1] / "flash_zip/models/epfl-dlab/zip2zip-pp-Phi-3.5-mini-instruct"
+HERE = REPO_ROOT / "tokenization"
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from runtime.request_state_setup import DEFAULT_MODEL_DIR
+
+MODEL = DEFAULT_MODEL_DIR
 
 
 class AdmissionState:
@@ -323,7 +332,10 @@ def main():
     parser.add_argument("--legacy-dir", type=Path, default=MODEL.parent / "zip2zip-Phi-3.5-mini-instruct-v0.1")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--rounds", type=int, default=31, help="timed B1 trials per CPU route")
+    parser.add_argument("--samples", type=Path, default=DATA_DIR / "cpu_samples.json", help="Fixed CPU sample JSON")
     args = parser.parse_args()
+    require_model(parser, args.model_dir)
+    require_file(parser, args.samples, "Supply the original CPU samples with --samples.")
     options = json.loads((args.model_dir / "zip2zip_config.json").read_text())["compression"]
     tk = Tokenizer.from_file(str(args.model_dir / "tokenizer.json"))
     options["pad_token_id"] = tk.token_to_id("<|endoftext|>")
@@ -338,7 +350,7 @@ def main():
     rng = random.Random(2003)
     vocab = tk.get_vocab()
     result = {"checks": run_checks(), "timing_rounds": args.rounds, "legacy_config": legacy, "rows": []}
-    for sample in json.loads((HERE / "cpu_samples.json").read_text()):
+    for sample in json.loads(args.samples.read_text()):
         ids = tk.encode(sample["text"], add_special_tokens=False).ids
         native = check_reference(ids, compressor, options)
         _, _, second = measure(ids, options, 2)
@@ -348,6 +360,7 @@ def main():
                                "native_codec_sensitivity": codec_sensitivity(ids, options, vocab, legacy)})
     report = json.dumps(result, indent=2, ensure_ascii=False)
     if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report + "\n", encoding="utf-8")
     else:
         print(report)

@@ -5,24 +5,28 @@ adds first-question answer extraction (avoiding hallucinated follow-up questions
 \\boxed{...}), and evaluates GSM8K test indices [start, start + count) with alternating arm order.
 """
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 import json
 import os
 import random
 import re
-import sys
 from importlib.metadata import version
-from pathlib import Path
 from unittest.mock import patch
 
 import torch
 from transformers import AutoTokenizer
 
-HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+HERE = REPO_ROOT / "tokenization"
 
-from eval_warmstart_model import (  # noqa: E402
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from tokenization.eval_warmstart_model import (  # noqa: E402
     BUDGET,
     DEFAULT_MODEL_DIR,
     GSM_REV,
@@ -37,7 +41,7 @@ from eval_warmstart_model import (  # noqa: E402
     measured_row,
     parse_number,
 )
-from run_model_eval import gsm_cases, load_model, run_case, set_arm  # noqa: E402
+from tokenization.run_model_eval import gsm_cases, load_model, run_case, set_arm  # noqa: E402
 
 ARMS = {"baseline_q1": 0, "warmstart_ngram_128": 128}
 FIRST_BOXED_RE = re.compile(r"\\boxed\{([^}]*)\}")
@@ -142,10 +146,16 @@ def summarize_paired(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
+    parser.add_argument("--gsm8k", type=Path, default=GSM_TEST, help="Official GSM8K test.jsonl")
+    parser.add_argument("--seed-file", type=Path, default=OUTPUT_DIR / "warmstart_screen_results.json")
     parser.add_argument("--start", type=int, default=5, help="Start GSM8K test index (default 5, non-overlapping with 0-4 pilot)")
     parser.add_argument("--count", type=int, default=15, help="Number of GSM8K questions (default 15 -> indices 5..19)")
-    parser.add_argument("--output", type=Path, default=HERE / "warmstart_128_15q.json")
+    parser.add_argument("--output", type=Path, default=REPO_ROOT / "outputs/warmstart_128_15q.json")
     args = parser.parse_args()
+    if args.output.parent == OUTPUT_DIR:
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    require_model(parser, args.model_dir)
+    require_file(parser, args.seed_file, "Provide screening results with --seed-file.")
 
     if args.start + args.count > 64:
         parser.error("Evaluation indices must stay strictly within [0, 64) to keep zero leakage from seed set [64, 1318].")
@@ -158,9 +168,9 @@ def main():
     tok = AutoTokenizer.from_pretrained(path, local_files_only=True, use_fast=True)
     compression = json.loads((path / "zip2zip_config.json").read_text())["compression"]
     config = dict(compression, pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id)
-    seeds, provenance = load_seeds(SEED_FILE, path, config)
+    seeds, provenance = load_seeds(args.seed_file, path, config)
     seeds = {0: [], 128: seeds[128]}
-    cases = gsm_cases(GSM_TEST, args.start, args.count)
+    cases = gsm_cases(args.gsm8k, args.start, args.count)
 
     print(f"Loading formal model on MPS BF16 for GSM8K [{args.start}, {args.start + args.count}).", flush=True)
     model, env = load_model(path, device="mps", dtype="bfloat16")

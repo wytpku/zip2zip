@@ -1,12 +1,18 @@
 """Compare self-sampled Zip2Zip++ seeds and direct base-token inference."""
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 from collections import Counter
 import hashlib
 from importlib.metadata import version
 import json
 import os
-from pathlib import Path
 import random
 from statistics import mean
 from time import perf_counter
@@ -16,14 +22,15 @@ import torch
 from torch.nn import functional as F
 from transformers import AutoTokenizer
 
-from eval_warmstart_model import (
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from tokenization.eval_warmstart_model import (
     BUDGET, CASE_COUNT, GSM_TEST, HERE, WARMUP_BUDGET, SeededCodec, SeedWeights, measured_row,
 )
-from run_model_eval import (
+from tokenization.run_model_eval import (
     DEFAULT_MODEL_DIR, GSM_REV, GSM_SHA256, base_ids, gsm_cases, load_model, render,
     run_case, set_arm, synchronize, tiny_model,
 )
-from screen_warmstart import select_seeds
+from tokenization.screen_warmstart import select_seeds
 
 
 ARMS = {"no_compression": 0, "self_ngram_64": 64, "self_ngram_128": 128}
@@ -32,8 +39,8 @@ SHARDS = (
     ("gsm-smoke-66-79-shards", range(66, 80)),
     ("gsm-confirm-shards", range(80, 93)),
 )
-PRIOR_PILOT = HERE / "warmstart_model_pilot.json"
-DEFAULT_OUTPUT = HERE / "self_warmstart_nocomp_pilot.json"
+PRIOR_PILOT = REPO_ROOT / "outputs/warmstart_model_pilot.json"
+DEFAULT_OUTPUT = REPO_ROOT / "outputs/self_warmstart_nocomp_pilot.json"
 BASE_VOCAB = 32064
 DELIMITER = 32007  # Phi's <|end|>, protected by the native codec.
 ORDER_SEED = 667
@@ -47,6 +54,8 @@ def load_self_outputs(source_dir, compression):
         for index in indices:
             relative = f"{directory}/gsm-{index:04d}-{index:04d}.jsonl"
             path = source_dir / relative
+            if not path.is_file():
+                raise SystemExit(f"Experiment shard not found: {path}. Provide the original shards with --shards-dir.")
             with path.open(encoding="utf-8") as stream:
                 header = json.loads(next(stream))
                 rows = [(line, json.loads(raw)) for line, raw in enumerate(stream, 2)]
@@ -188,8 +197,8 @@ def summarize(rows, arms):
     return summary
 
 
-def load_prior_baseline(config, tokenizer_sha256):
-    data = PRIOR_PILOT.read_bytes()
+def load_prior_baseline(config, tokenizer_sha256, prior_pilot):
+    data = prior_pilot.read_bytes()
     prior = json.loads(data)
     protocol = dict(batch=1, trim=True, greedy=True, expanded_budget=BUDGET, measured_rounds=1,
                     warmup_rounds=1, warmup_expanded_budget=WARMUP_BUDGET,
@@ -200,8 +209,8 @@ def load_prior_baseline(config, tokenizer_sha256):
             or prior["seed_source"]["tokenizer_sha256"] != tokenizer_sha256
             or (env["device"], env["dtype"], env["attention_backend"], env["position_mode"])
             != ("mps:0", "bfloat16", "eager", "base_token_end")):
-        raise ValueError(f"Historical baseline protocol differs from the current pilot: {PRIOR_PILOT}")
-    return dict(file=str(PRIOR_PILOT), sha256=hashlib.sha256(data).hexdigest(),
+        raise ValueError(f"Historical baseline protocol differs from the current pilot: {prior_pilot}")
+    return dict(file=str(prior_pilot), sha256=hashlib.sha256(data).hexdigest(),
                 environment=env, summary=prior["summary"]["baseline_q1"])
 
 
@@ -209,10 +218,18 @@ def load_prior_baseline(config, tokenizer_sha256):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
+    parser.add_argument("--gsm8k", type=Path, default=GSM_TEST, help="Official GSM8K test.jsonl")
+    parser.add_argument("--shards-dir", type=Path, default=DATA_DIR / "experiment-results", help="Directory containing GSM8K experiment shards")
+    parser.add_argument("--prior-pilot", type=Path, default=OUTPUT_DIR / "warmstart_model_pilot.json")
     parser.add_argument("--output", type=Path, help=f"New JSON file (default: {DEFAULT_OUTPUT})")
     parser.add_argument("--include-baseline", action="store_true", help="Measure baseline_q1 in this run.")
     parser.add_argument("--tiny-check", action="store_true", help="Use a random CPU Phi model and an 8-ID budget.")
     args = parser.parse_args()
+    require_model(parser, args.model_dir)
+    if not args.tiny_check:
+        require_file(parser, args.prior_pilot, "Provide the earlier pilot result with --prior-pilot.")
+    if args.output is None:
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     if args.tiny_check and args.output is None:
         parser.error("--tiny-check requires an explicit --output for the CPU results.")
     output_path = args.output or DEFAULT_OUTPUT
@@ -234,7 +251,7 @@ def main():
     tokenizer_sha = hashlib.sha256((path / "tokenizer.json").read_bytes()).hexdigest()
 
     # Fix the seed book before loading any evaluation cases or starting the model.
-    sources = load_self_outputs(GSM_TEST.parent, compression)
+    sources = load_self_outputs(args.shards_dir, compression)
     encoded_sources = [(base_ids(tokenizer, generated), origin) for generated, origin in sources]
     counts = ngram_counts((ids for ids, _ in encoded_sources), config)
     seeds = {k: build_seeds(counts, k, config) for k in ARMS.values() if k}
@@ -246,7 +263,7 @@ def main():
             for slot, phrase in enumerate(phrases)
         ]
     provenance = dict(
-        directory=str(GSM_TEST.parent), mining_indices_inclusive=[64, 92], questions=len(sources),
+        directory=str(args.shards_dir), mining_indices_inclusive=[64, 92], questions=len(sources),
         sources=[dict(origin, retokenized_base_tokens=len(ids)) for ids, origin in encoded_sources],
         tokenizer_sha256=tokenizer_sha, delimiter_id=DELIMITER, seed_sets_fixed_before_evaluation=True,
         ngram="Retokenized generated text only, with no added special tokens. Disabled IDs break windows.",
@@ -254,8 +271,8 @@ def main():
                   "within the same K-slot budget.",
     )
 
-    historical = None if args.tiny_check else load_prior_baseline(config, tokenizer_sha)
-    cases = gsm_cases(GSM_TEST, 0, CASE_COUNT)
+    historical = None if args.tiny_check else load_prior_baseline(config, tokenizer_sha, args.prior_pilot)
+    cases = gsm_cases(args.gsm8k, 0, CASE_COUNT)
     budget = TINY_BUDGET if args.tiny_check else BUDGET
     arms = dict(ARMS)
     if args.include_baseline:

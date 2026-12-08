@@ -2,13 +2,13 @@
 
 ## 在本机启动前两项实验
 
-在仓库根目录执行。项目的 `.venv` 已配置，命令会离线加载 `models/epfl-dlab/zip2zip-pp-Phi-3.5-mini-instruct/`，使用 MPS、BF16 和 eager 主干 attention。一次加载权重即可跑完两项。
+在仓库根目录执行。先按 `README.md` 安装依赖并准备模型权重。命令使用 MPS、BF16 和 eager 主干 attention，一次加载权重即可跑完两项。
 
 ```bash
-.venv/bin/python runtime/check_request_state.py --device mps --dtype bfloat16 --experiment all
+python runtime/check_request_state.py --device mps --dtype bfloat16 --experiment all
 ```
 
-只看输入时把 `--experiment all` 换成 `--experiment inputs`，这一步只读取配置并运行 Rust codec。单跑某项可选 `reset` 或 `isolation`。在另一台机器重建环境时，使用 Python 3.12 建立 venv，执行 `python -m pip install -r runtime/request-state-requirements.txt`，并按仓库约定放置同一份权重。CUDA 机器将设备参数改为 `--device cuda`。
+只看输入时把 `--experiment all` 换成 `--experiment inputs`，这一步只读取配置并运行 Rust codec。单跑某项可选 `reset` 或 `isolation`。使用 `--model-dir` 指定权重目录，或设置环境变量 `ZIP2ZIP_MODEL_DIR`；默认权重目录见 `README.md`。CUDA 机器将设备参数改为 `--device cuda`。
 
 | 检查 | 实际调用顺序 | 从结果中读什么 |
 | --- | --- | --- |
@@ -38,11 +38,11 @@ A 的原始输入为 `[2654,6635] × 2`（red cat），B 为 `[2654,11203] × 2`
 
 ```bash
 for n in 256 512 1024; do
-  .venv/bin/python runtime/check_request_state.py --source-tokens "$n" --device mps --dtype bfloat16 --experiment all || break
+  python runtime/check_request_state.py --source-tokens "$n" --device mps --dtype bfloat16 --experiment all || break
 done
 ```
 
-只看请求时可执行 `.venv/bin/python runtime/check_request_state.py --source-tokens 256 --experiment inputs`。每个样本的 `text` 是完整请求，`source_tokens` 和 `compressed_positions` 分别记录两种长度。正式运行时，结果 JSON 也保存这些字段。`reset_marker_id` 给出该档的残留标记，`reset_marker_visible` 记录模型在每次 prefill 结束时是否允许预测它。
+只看请求时可执行 `python runtime/check_request_state.py --source-tokens 256 --experiment inputs`。每个样本的 `text` 是完整请求，`source_tokens` 和 `compressed_positions` 分别记录两种长度。正式运行时，结果 JSON 也保存这些字段。`reset_marker_id` 给出该档的残留标记，`reset_marker_visible` 记录模型在每次 prefill 结束时是否允许预测它。
 
 ## 实验一｜串行请求重置
 

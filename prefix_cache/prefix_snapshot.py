@@ -5,7 +5,13 @@ prefix backbone and both prefix combiner passes. A cache object belongs to one
 request and is never reset. The engine itself is stateful and not thread safe.
 """
 from dataclasses import dataclass
+from pathlib import Path
+import sys
 from time import perf_counter
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import torch
 from transformers import DynamicCache
@@ -228,20 +234,17 @@ class PrefixCacheEngine:
                     generated_base_ids=result_base)
 
 
-def cpu_self_test():
+def cpu_self_test(model_dir=None):
     """Strict random Phi-3 CPU checks; requires the local export's tokenizer/config."""
     import json
-    import sys
-    from pathlib import Path
-
     # The existing helper constructs random weights and reads only local configuration.
     sys.dont_write_bytecode = True
-    project = Path(__file__).resolve().parents[2]
-    sys.path.insert(0, str(project / '实验记录/Zip2Zip分词实验'))
-    from run_model_eval import DEFAULT_MODEL_DIR, tiny_model
+    from runtime.request_state_setup import DEFAULT_MODEL_DIR, require_model_dir
+    from tokenization.run_model_eval import tiny_model
 
-    config = json.loads((DEFAULT_MODEL_DIR / 'zip2zip_config.json').read_text())['compression']
-    model = tiny_model(DEFAULT_MODEL_DIR)
+    model_dir = require_model_dir(model_dir or DEFAULT_MODEL_DIR)
+    config = json.loads((model_dir / 'zip2zip_config.json').read_text())['compression']
+    model = tiny_model(model_dir)
     engine = PrefixCacheEngine(model, config)
     prefix = [42, 43, 42, 43, 42, 43, 32007]
     snapshot = engine.build_snapshot(prefix)
@@ -334,7 +337,8 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--self-test', action='store_true', help='Run strict random-model CPU self-test')
+    parser.add_argument('--model-dir', type=Path, help='Local Zip2Zip++ model export (or set ZIP2ZIP_MODEL_DIR)')
     args = parser.parse_args()
     if not args.self_test:
         parser.error('pass --self-test to run the CPU self-test')
-    cpu_self_test()
+    cpu_self_test(args.model_dir)

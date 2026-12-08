@@ -6,17 +6,21 @@ from functools import partial
 import json
 import math
 from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import torch
 from tokenizers import Tokenizer
 from zip2zip_compression import LZWCompressor
 
-from request_state_inputs import build_long_sources, MANIFEST_LENGTHS
-from request_state_probes import observe_generate
-from request_state_setup import DEFAULT_MODEL_DIR, load_model
+from runtime.request_state_inputs import build_long_sources, MANIFEST_LENGTHS
+from runtime.request_state_probes import observe_generate
+from runtime.request_state_setup import DEFAULT_MODEL_DIR, load_model, require_model_dir
 
 
-ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {"A": [2654, 6635] * 2, "B": [2654, 11203] * 2, "long_A": [2654, 6635] * 8}
 
 
@@ -233,8 +237,12 @@ def main():
     parser.add_argument('--model-dir', type=Path, default=DEFAULT_MODEL_DIR)
     parser.add_argument('--device', default='auto', help='auto, cpu, mps, cuda, or cuda:N')
     parser.add_argument('--dtype', choices=('auto', 'float32', 'float16', 'bfloat16'), default='auto')
-    parser.add_argument('--output-dir', type=Path, default=ROOT / 'runs' / 'request-state')
+    parser.add_argument('--output-dir', type=Path, default=REPO_ROOT / 'runs' / 'request-state')
     args = parser.parse_args()
+    try:
+        args.model_dir = require_model_dir(args.model_dir)
+    except FileNotFoundError as exc:
+        parser.error(str(exc))
     codec, fixtures, target = prepare_inputs(args.model_dir, args.source_tokens)
     marker = reset_marker(fixtures, target)
     if args.experiment == 'inputs':

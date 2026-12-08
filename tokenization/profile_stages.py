@@ -1,17 +1,24 @@
 """Synchronized per-forward host wall times for the Zip2Zip++ B=1 generation path."""
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 from collections import Counter
 from contextlib import ExitStack
 import json
 import os
-from pathlib import Path
 from time import perf_counter_ns
 from unittest.mock import patch
 
 import torch
 from transformers import AutoTokenizer
-from run_model_eval import ARMS, DEFAULT_MODEL_DIR, diagnostic_cases, load_model, run_case, set_arm, synchronize
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from tokenization.run_model_eval import ARMS, DEFAULT_MODEL_DIR, diagnostic_cases, load_model, run_case, set_arm, synchronize
 
 
 def tensor_shapes(args, kwargs):
@@ -100,6 +107,7 @@ def main():
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--output", type=Path, required=True, help="new JSONL file")
     args = parser.parse_args()
+    require_model(parser, args.model_dir)
     if min(*args.lengths, args.repeats, args.budget) <= 0 or len(set(args.arms)) != len(args.arms):
         parser.error("Use positive lengths, budget and repeats, and distinct arms.")
     path = args.model_dir.resolve()

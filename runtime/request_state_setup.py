@@ -1,15 +1,27 @@
 """Load the local, self-contained Zip2Zip++ HF export for the state probes."""
 
 import json
+import os
 import platform
 from importlib.metadata import version
 from pathlib import Path
 
 
-DEFAULT_MODEL_DIR = (
-    Path(__file__).resolve().parents[1]
-    / "models/epfl-dlab/zip2zip-pp-Phi-3.5-mini-instruct"
-)
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_MODEL_DIR = REPO_ROOT / "models/epfl-dlab/zip2zip-pp-Phi-3.5-mini-instruct"
+DEFAULT_MODEL_DIR = Path(os.environ.get("ZIP2ZIP_MODEL_DIR") or PROJECT_MODEL_DIR).expanduser()
+
+
+def require_model_dir(model_dir):
+    """Validate the local export before reading its configuration."""
+    path = Path(model_dir).expanduser().resolve()
+    if not (path / "zip2zip_config.json").is_file():
+        raise FileNotFoundError(
+            f"No Zip2Zip++ model export found at {path}. Download the "
+            "epfl-dlab/zip2zip-pp-Phi-3.5-mini-instruct model there, set "
+            "ZIP2ZIP_MODEL_DIR, or pass --model-dir with the local export path."
+        )
+    return path
 
 
 def _device_and_dtype(device, dtype):
@@ -53,7 +65,7 @@ def load_model(model_dir=DEFAULT_MODEL_DIR, device="auto", dtype="auto"):
     import torch
     from zip2zip import Zip2ZipModel
 
-    path = Path(model_dir).expanduser().resolve()
+    path = require_model_dir(model_dir)
     config = json.loads((path / "zip2zip_config.json").read_text(encoding="utf-8"))
     if config.get("base_model_name_or_path") != "." or config.get("position_mode") != "base_token_end":
         raise ValueError(f"Expected a self-contained Zip2Zip++ HF export at {path}")
@@ -84,7 +96,7 @@ def load_model(model_dir=DEFAULT_MODEL_DIR, device="auto", dtype="auto"):
             "zip2zip", "zip2zip-compression", "torch", "transformers", "accelerate", "peft"
         )},
     }
-    if path == DEFAULT_MODEL_DIR.resolve():
+    if path == PROJECT_MODEL_DIR.resolve():
         metadata["project_model_id"] = "epfl-dlab/zip2zip-pp-Phi-3.5-mini-instruct"
         metadata["project_model_revision"] = "6531c3c9490e4510c6fc9101d806e4ffa945f5bb"
     return model, metadata

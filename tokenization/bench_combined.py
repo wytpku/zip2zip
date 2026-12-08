@@ -1,21 +1,28 @@
 """Paired end-to-end B1 inference with the original, trim-only and combined paths."""
 
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import argparse
 import hashlib
 import json
 from importlib.metadata import version
 import os
-from pathlib import Path
 import random
 
 from transformers import AutoTokenizer
 
-from phi_incremental import PhiIncremental
-from run_model_eval import (DEFAULT_MODEL_DIR, base_ids, diagnostic_cases, gsm_cases,
+from tokenization.paths import DATA_DIR, OUTPUT_DIR, require_file, require_model
+from tokenization.phi_incremental import PhiIncremental
+from tokenization.run_model_eval import (DEFAULT_MODEL_DIR, base_ids, diagnostic_cases, gsm_cases,
                             load_model, render, run_case, set_arm, tiny_model)
 
 
-GSM_TEST = Path(__file__).resolve().parent.parent / "Zip2Zip正式实验-20261201-MPS/gsm8k-test.jsonl"
+GSM_TEST = REPO_ROOT / "data/gsm8k-test.jsonl"
 ARMS = ("original", "trim_only", "combined", "combined_hf_fast", "trim_hf_fast")
 CHECKS = ("input_sha256", "input_base_sha256", "input_units_sha256", "input_base", "input_units",
           "input_entries", "actual_updates_by_forward", "output_units", "expanded_output_ids",
@@ -28,6 +35,7 @@ def main():
     p.add_argument("--library", type=Path, required=True)
     p.add_argument("--properized", type=Path, required=True)
     p.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
+    p.add_argument("--gsm8k", type=Path, default=GSM_TEST, help="Official GSM8K test.jsonl")
     p.add_argument("--device", default="mps")
     p.add_argument("--dtype", default="bfloat16")
     p.add_argument("--tiny", action="store_true", help="random one-layer CPU model for a plumbing test")
@@ -41,6 +49,9 @@ def main():
     p.add_argument("--warmup", type=int, default=1, help="up to four generated base IDs per arm/fixture per warmup")
     p.add_argument("--seed", type=int, default=667)
     args = p.parse_args()
+    require_model(p, args.model_dir)
+    require_file(p, args.library, "Build the native library and pass --library.")
+    require_file(p, args.properized, "Generate a properized tokenizer and pass --properized.")
     if (not args.lengths and not args.gsm_indices) or len(set(args.arms)) != len(args.arms):
         p.error("Supply at least one fixture and distinct arms.")
     if (len(set(args.lengths)) != len(args.lengths) or len(set(args.gsm_indices)) != len(args.gsm_indices)
@@ -63,7 +74,7 @@ def main():
     }
     config = json.loads((path / "zip2zip_config.json").read_text())["compression"]
     short = diagnostic_cases(tok, args.lengths) if args.lengths else []
-    long = [gsm_cases(GSM_TEST, i, 1)[0] for i in args.gsm_indices]
+    long = [gsm_cases(args.gsm8k, i, 1)[0] for i in args.gsm_indices]
     groups = [
         ("short", short, args.short_repeats, args.short_budget),
         ("long", long, args.long_repeats, args.long_budget),
